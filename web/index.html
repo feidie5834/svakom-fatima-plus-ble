@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SVAKOM Fatima Plus (SL278K) Web Bluetooth Controller</title>
+  <style>
+    :root { --bg: #faf6f5; --card: #ffffff; --accent: #c96b7d; --text: #2a2321; --muted: #7a6b68; --border: rgba(180,77,99,0.18); }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 18px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); display: flex; justify-content: center; }
+    .wrap { width: 100%; max-width: 440px; background: var(--card); border: 1px solid var(--border); border-radius: 18px; padding: 18px; box-shadow: 0 10px 28px rgba(140,60,80,0.08); }
+    h1 { font-size: 18px; margin: 0 0 6px; }
+    .sub { font-size: 12.5px; color: var(--muted); margin-bottom: 14px; line-height: 1.5; }
+    .row { display: flex; justify-content: space-between; align-items: center; margin: 10px 0 4px; font-size: 13.5px; }
+    input[type="range"] { width: 100%; accent-color: var(--accent); }
+    .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+    button { border: none; border-radius: 12px; padding: 11px 12px; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+    .primary { background: var(--accent); color: #fff; }
+    .ghost { background: rgba(201,107,125,0.1); color: #9b3d52; }
+    .danger { background: #d93855; color: #fff; width: 100%; margin-top: 14px; }
+    .log { margin-top: 12px; padding: 8px 10px; border-radius: 10px; background: #faf2f4; font-family: monospace; font-size: 11px; color: #6e3845; min-height: 36px; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>SVAKOM Fatima Plus (SL278K)</h1>
+    <div id="status" class="sub">Disconnected — Use Chrome/Edge (Android/Desktop) or Bluefy (iOS) over HTTPS.</div>
+    <div class="btns">
+      <button id="btn-conn" class="primary">Connect SL278K</button>
+      <button id="btn-all" class="ghost">Scan All BLE</button>
+    </div>
+
+    <div class="row"><span>Thrusting (0x08)</span><strong id="t-val">0%</strong></div>
+    <input id="t-rng" type="range" min="0" max="100" step="10" value="0" />
+
+    <div class="row"><span>Vibration (0x03)</span><strong id="v-val">0%</strong></div>
+    <input id="v-rng" type="range" min="0" max="100" step="5" value="0" />
+
+    <div class="row"><span>Suction (0x09)</span><strong id="s-val">0%</strong></div>
+    <input id="s-rng" type="range" min="0" max="100" step="5" value="0" />
+
+    <div class="row" style="margin-top:12px;">
+      <span>Heat / Aux (0x07)</span>
+      <input id="h-chk" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent);" />
+    </div>
+
+    <button id="btn-stop" class="danger">STOP ALL</button>
+    <div id="log" class="log">Ready.</div>
+  </div>
+
+  <script>
+    const FFE0 = 0xffe0;
+    const FFE1 = '0000ffe1-0000-1000-8000-00805f9b34fb';
+    const FFE2 = '0000ffe2-0000-1000-8000-00805f9b34fb';
+    const $ = id => document.getElementById(id);
+    const hex = u8 => Array.from(u8).map(b => b.toString(16).padStart(2, '0')).join(' ');
+    const state = { dev: null, tx: null, ok: false };
+
+    const thrustFrame = pct => new Uint8Array([0x55, 0x08, 0x00, 0x00, pct <= 0 ? 0 : Math.max(1, Math.min(5, Math.round(pct / 20))), 0x00, 0x00]);
+    const motorFrame = (cmd, pct) => {
+      const spd = pct <= 0 ? 0 : Math.max(1, Math.min(10, Math.round(pct / 10)));
+      return new Uint8Array([0x55, cmd, 0x00, 0x00, spd > 0 ? 1 : 0, spd, 0x00]);
+    };
+    const heatFrame = on => new Uint8Array([0x55, 0x07, 0x00, 0x00, on ? 1 : 0, 0x00, 0x00]);
+
+    async function send(u8) {
+      if (!state.ok || !state.tx) return;
+      if (state.tx.writeValueWithoutResponse) await state.tx.writeValueWithoutResponse(u8);
+      else await state.tx.writeValue(u8);
+    }
+
+    async function syncAll() {
+      const t = Number($('t-rng').value), v = Number($('v-rng').value), s = Number($('s-rng').value), h = $('h-chk').checked;
+      $('t-val').textContent = t + '%'; $('v-val').textContent = v + '%'; $('s-val').textContent = s + '%';
+      if (!state.ok) return;
+      const ft = thrustFrame(t), fv = motorFrame(0x03, v), fs = motorFrame(0x09, s), fh = heatFrame(h);
+      $('log').textContent = `TX: T[${hex(ft)}] V[${hex(fv)}] S[${hex(fs)}]`;
+      await send(ft); await new Promise(r => setTimeout(r, 55));
+      await send(fv); await new Promise(r => setTimeout(r, 55));
+      await send(fs); await new Promise(r => setTimeout(r, 55));
+      await send(fh);
+    }
+
+    async function connect(all) {
+      if (!navigator.bluetooth) { $('log').textContent = 'Web Bluetooth not supported in this browser.'; return; }
+      try {
+        const opts = all
+          ? { acceptAllDevices: true, optionalServices: [FFE0] }
+          : { filters: [{ namePrefix: 'SL' }, { services: [FFE0] }], optionalServices: [FFE0] };
+        const dev = await navigator.bluetooth.requestDevice(opts);
+        const srv = await dev.gatt.connect();
+        const svc = await srv.getPrimaryService(FFE0);
+        const tx = await svc.getCharacteristic(FFE1);
+        state.dev = dev; state.tx = tx; state.ok = true;
+        $('status').textContent = `Connected: ${dev.name || 'SL278K'}`;
+        try {
+          const rx = await svc.getCharacteristic(FFE2);
+          await rx.startNotifications();
+          rx.addEventListener('characteristicvaluechanged', e => {
+            const h = hex(new Uint8Array(e.target.value.buffer));
+            if (h !== '55 aa') $('log').textContent = `RX[ffe2]: ${h}`;
+          });
+        } catch {}
+        dev.addEventListener('gattserverdisconnected', () => {
+          state.ok = false; state.tx = null;
+          $('status').textContent = 'Disconnected.';
+        });
+        await syncAll();
+      } catch (err) {
+        if (err.name !== 'NotFoundError') $('log').textContent = 'Error: ' + err.message;
+      }
+    }
+
+    let timer = null;
+    const sched = () => { clearTimeout(timer); timer = setTimeout(syncAll, 60); };
+    $('btn-conn').onclick = () => connect(false);
+    $('btn-all').onclick = () => connect(true);
+    $('t-rng').oninput = sched;
+    $('v-rng').oninput = sched;
+    $('s-rng').oninput = sched;
+    $('h-chk').onchange = sched;
+    $('btn-stop').onclick = () => {
+      $('t-rng').value = 0; $('v-rng').value = 0; $('s-rng').value = 0; $('h-chk').checked = false;
+      syncAll();
+    };
+  </script>
+</body>
+</html>
